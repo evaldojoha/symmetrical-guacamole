@@ -26,7 +26,7 @@ p{margin:0;max-width:32em;font-weight:400;line-height:1.45}
 #side{position:absolute;right:8px;bottom:130px;width:160px;height:40px;line-height:36px;text-align:center;font-size:12px;border:2px solid #fff6;border-radius:12px;background:linear-gradient(90deg,#c22d,#0009 30%,#0009 70%,#c22d);touch-action:none}
 #side i{position:absolute;top:0;bottom:0;left:50%;width:6px;margin-left:-3px;border-radius:3px;background:#e8ff3a}
 #side span{position:relative}
-#o{overflow:auto;justify-content:safe center}#mp{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}#mp[hidden]{display:none}#mp button,#code{padding:10px 14px;font:inherit;border-radius:12px}#code{width:6em;text-align:center;text-transform:uppercase;color:#fff;background:#0009;border:2px solid #fff6;user-select:text;-webkit-user-select:text}
+#o{overflow:auto;justify-content:safe center}#mp{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}#mp[hidden]{display:none}#mp button,#code{padding:10px 14px;font:inherit;border-radius:12px}#code{width:6em;text-align:center;text-transform:uppercase;color:#fff;background:#0009;border:2px solid #fff6;user-select:text;-webkit-user-select:text}#st{user-select:text;-webkit-user-select:text;font-size:13px;word-break:break-word}
 </style>
 </head>
 <body>
@@ -217,17 +217,30 @@ else if(state!=='serve'){for(let t=lead;t>0;t-=DT){const y=ball.y;air(ball,DT);n
 roll(dt);trail.push({x:ball.x,y:ball.y,z:ball.z});if(trail.length>24)trail.shift()}
 if(held){held.t+=dt;keyAim();if(!held.full&&held.t>=.7&&!(server===0&&(state==='serve'||state==='toss'))){held.full=1;buzz(10)}}
 if(tick^=1)send({c:now,j:steer()})}
-function link(c,r){conn=c;c.on('open',()=>{role=r;snap=null;gi=[0,0];pl[1].plan=null;$('mp').hidden=true;say('');r===1?newMatch():say('Connected')});c.on('data',d=>role===1?onInput(d):onSnap(d));c.on('close',left)}
+const diagEnv=()=>' [onLine:'+navigator.onLine+', secure:'+window.isSecureContext+', rtc:'+!!window.RTCPeerConnection+']';
+function link(c,r){const tag=r===1?'host':'guest';let opened=false;conn=c;
+c.on('open',()=>{if(conn!==c)return;opened=true;role=r;snap=null;gi=[0,0];pl[1].plan=null;$('mp').hidden=true;say('');r===1?newMatch():say('Connected')});
+c.on('data',d=>role===1?onInput(d):onSnap(d));
+c.on('error',e=>{if(conn===c)say(tag+' conn.error ['+(e&&e.type||'err')+'] '+(e&&e.message||e)+diagEnv())});
+c.on('iceStateChanged',st=>{if(conn===c&&!opened)say(tag+' ICE: '+st+' (waiting for P2P…)')});
+c.on('close',()=>{if(conn!==c)return;if(!opened){conn=null;say(tag+' conn closed before open'+diagEnv())}else left()})}
 function left(){conn=snap=held=gheld=null;role=0;state='menu';say('');$('h').textContent='Your friend left';$('go').textContent='Play the computer';$('mp').hidden=false;$('o').hidden=false}
-const NOLINK='Couldn’t connect. Open the game from its web link, not a preview, and turn off ad or tracker blocking for it.';
-function online(join){if(!window.Peer)return say('Needs an internet connection');audio();
+function online(join){if(!window.Peer)return say('Needs an internet connection (PeerJS script failed to load)');audio();
+const tag=join?'guest':'host',t0=performance.now(),ms=()=>Math.round(performance.now()-t0)+'ms';
 const code=join?$('code').value.trim().toUpperCase():Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[rnd()*23|0]).join(''),id='tiebreak-tennis-'+code;
 if(code.length!==4)return say('Enter the 4-letter code');
-if(peer)peer.destroy();conn=null;try{peer=join?new Peer():new Peer(id)}catch(e){return say(NOLINK)}
-say(join?'Connecting…':'Your code is '+code+'. Waiting for your friend…');
-if(join)peer.on('open',()=>link(peer.connect(id,{reliable:true,serialization:'json'}),2));
-else peer.on('connection',c=>{if(conn)c.close();else link(c,1)});
-peer.on('error',e=>say(e.type==='peer-unavailable'?'No game with that code':['network','server-error','socket-error','socket-closed'].includes(e.type)?NOLINK:'Connection problem: '+e.type))}
+if(peer){const old=peer;peer=null;old.destroy()}conn=null;
+let p;try{p=join?new Peer():new Peer(id)}catch(e){return say(tag+' Peer init error: '+(e&&e.name?e.name+': ':'')+(e&&e.message||e)+diagEnv())}
+peer=p;
+say(join?'Connecting to PeerJS server…':'Code: '+code+' — connecting to PeerJS server…');
+p.on('open',pid=>{if(p!==peer)return;if(join){say('Server OK ('+ms()+'), dialing '+code+'…');link(p.connect(id,{reliable:true,serialization:'json'}),2)}else say('Code: '+code+' — server OK ('+ms()+'). Waiting for your friend…')});
+p.on('connection',c=>{if(p!==peer)return;if(conn&&conn.open){c.close();return}if(conn){try{conn.close()}catch(e){}}say('Code: '+code+' — incoming connection…');link(c,1)});
+p.on('disconnected',()=>{if(p===peer)say(tag+' disconnected from server ('+ms()+')'+diagEnv())});
+p.on('close',()=>{if(p===peer)say(tag+' peer closed ('+ms()+')'+diagEnv())});
+p.on('error',e=>{if(p!==peer)return;const t=e&&e.type||'unknown',m=e&&e.message||'';
+const prefix=t==='peer-unavailable'?'No game with that code. ':tag+' peer.error ';
+const base=prefix+'['+t+']'+(m?' '+m:'')+' ('+ms()+')'+diagEnv();say(base);
+if(['network','server-error','socket-error','socket-closed'].includes(t)){fetch('https://0.peerjs.com/peerjs/id',{cache:'no-store'}).then(r=>r.text().then(x=>{if(p===peer)say(base+' | /id HTTP '+r.status+' len='+x.length)})).catch(fe=>{if(p===peer)say(base+' | /id FAIL: '+(fe&&fe.message||fe))})}})}
 $('host').onclick=()=>online(false);$('join').onclick=()=>online(true);
 $('go').onclick=$('r').onclick=()=>{audio();role===2?send({again:1}):newMatch()};
 
