@@ -57,7 +57,7 @@ let spin=0,hit=null,squash=0,rot=[[1,0,0],[0,1,0],[0,0,1]];
 const sideOf=(t,sn,serve)=>sn*SIDE[t]||(serve&&t==='slice'?-.01:0);
 let W,H,F,HY,state,score,server,faults,timer,next,tossT,aiToss,land,marks=[],trail=[],msg='',sub='',subT=0,shake=0,freeze=0,held=null,joy=null,keys={},AC;
 const ball={},pl=[{},{}];
-let role=0,gheld=null,ev=[],conn,peer,fast=null,fastOpen=false,snap,at=0,rtt=60,rttInit=false,echo=0,echoAt=0,gi=[0,0],snapSeq=0,lastSnapSeq=0,gSeq=0,lastGiSeq=0,netAcc=0,gAcc=0,hasBall=false,oppT=null,lastJoy=[0,0],fps=60,fpsN=0,fpsT=0; // role: 0 solo, 1 host, 2 guest
+let role=0,gheld=null,conn,peer,fast=null,fastOpen=false,ptId=0,rallySeq=0,oppT=null,posSeq=0,lastPosSeq=0,rtt=0,rttInit=false,iceRtt=0,candInfo='',statsT=0,echo=0,echoAt=0,netAcc=0,fps=60,fpsN=0,fpsT=0; // role: 0 solo, 1 host, 2 guest
 
 // haptics: there is no strength control, so pulse length gives weight and gaps give texture
 const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
@@ -132,7 +132,8 @@ Object.assign(ball,vel(p,L.yaw+gauss()*.012*e,L.el+gauss()*.006*e,L.sp*(1+gauss(
 function struck(w,label,q=1,vin=0){const r=sim(ball);const n=Math.hypot(r.kx,r.ky)||1;land=r.netZ===null||r.netZ>0?{x:r.x,y:r.y,t:r.t,T:r.t,kx:r.kx/n,ky:r.ky/n}:null;trail=[];swingFx(w,ball.type);squash=1;
 if(w&&!role)pl[1].plan=null;else{planAI();sub=label+', '+Math.round(Math.hypot(ball.vx,ball.vy,ball.vz)*3.6)+' km/h';subT=1.2}
 const sp=Math.hypot(ball.vx,ball.vy,ball.vz);hitSound(ball.type,sp,q,ball.serve);
-if(sp>29){shake=5;freeze=.045}const z=impact(ball.type,sp+.4*vin,q,ball.serve);w?role===1&&ev.push(['buzz',[z]]):buzz(z)}
+if(sp>29){shake=5;freeze=.045}const z=impact(ball.type,sp+.4*vin,q,ball.serve);if(!w)buzz(z);
+if(role&&w===0)dualSend({t:'hit',pt:ptId,seq:++rallySeq,b:packBall(),label,q:R2(q),vin:R2(vin),sv:ball.serve?1:0})}
 function serveHit(w,h){const type=h.type==='drop'?'slice':h.type,[v,k,m,err]=SERVE[type],side=sideOf(type,h.spin,1),q=1-clamp(Math.abs(tossT-.57)/.45,0,1)*.8,box=-pl[w].side;
 const p={x:ball.x,y:ball.y,z:ball.z},L=launch(p,box*2+h.ax*1.7,w?(role?5.2-h.ay:5.3):-(5.2-h.ay),v*(.8+.2*q)*(1-.35*Math.min(1,Math.abs(side)/.04)),k,clamp(side,-LIM,LIM),m),e=err*(1+3*(1-q)**1.5);
 Object.assign(ball,vel(p,L.yaw+gauss()*.011*e,L.el+gauss()*.005*e,L.sp*(1+gauss()*.01*e),k,side),{type,hitter:w,bounces:0,serve:true,net:false,box});
@@ -157,27 +158,31 @@ strike(1,type,tx2,type==='drop'?2.4+rnd():lob?10:7.5+rnd()*2.8,rnd()*.6,q,lob?2.
 // movement, rules, match
 function move(p,ix,iy,max,dt){const k=.7+.3*p.sta;let dx=ix*max*k-p.vx,dy=iy*max*k-p.vy;const d=Math.hypot(dx,dy),a=24*dt;if(d>a){dx*=a/d;dy*=a/d}
 p.vx+=dx;p.vy+=dy;p.x+=p.vx*dt;p.y+=p.vy*dt;p.sta=clamp(p.sta+dt*(Math.hypot(p.vx,p.vy)>max*.75?-.1:.15),0,1)}
-function setup(fresh){if(fresh)faults=0;const t=score[0]+score[1];server=Math.floor((t+1)/2)%2;const sx=(server?-1:1)*(t%2?-1:1)*1.5;
+function setup(fresh,fromNet){if(fresh)faults=0;if(!fromNet)ptId++;rallySeq=0;const t=score[0]+score[1],hs=Math.floor((t+1)/2)%2,hsx=(hs?-1:1)*(t%2?-1:1)*1.5;
+server=role===2?1-hs:hs;const sx=role===2?-hsx:hsx;
 pl.forEach((p,i)=>{const x=i===server?sx:-sx*1.7;Object.assign(p,{x,side:Math.sign(x),y:i?-12.4:12.4,vx:0,vy:0,sta:1,swing:null,fx:null,k:0,plan:null})});
+oppT=role?{x:pl[1].x,y:pl[1].y,vx:0,vy:0,t:performance.now()}:null;
 state='serve';timer=1.3;land=null;trail=[];held=gheld=null;msg=(server?'CPU':'Your')+(faults?' second serve':' serve')}
-function newMatch(){score=[0,0];marks=[];sub='';setup(true);$('o').hidden=true}
-function point(w,text){score[w]++;msg=text;state='over';next=1;timer=1.8;held=gheld=null;w?tone(260,.3,.2,150):tone(520,.3,.2,880)}
-function fault(){if(++faults>1)point(1-server,'Double fault');else{msg='Fault';state='over';next=0;timer=1.1;tone(200,.2,.2)}}
+function newMatch(fromNet){score=[0,0];marks=[];sub='';setup(true,fromNet);$('o').hidden=true;if(role===1&&!fromNet)sendRel({t:'new',pt:ptId})}
+function point(w,text,fromNet){if(role&&state==='over')return;score[w]++;msg=text;state='over';next=1;timer=1.8;held=gheld=null;w?tone(260,.3,.2,150):tone(520,.3,.2,880);if(role&&!fromNet)dualSend({t:'endpt',pt:ptId,k:'point',w,tx:text})}
+function fault(fromNet){if(role&&state==='over')return;if(++faults>1){score[1-server]++;msg='Double fault';state='over';next=1;timer=1.8;held=gheld=null;(1-server)?tone(260,.3,.2,150):tone(520,.3,.2,880)}else{msg='Fault';state='over';next=0;timer=1.1;tone(200,.2,.2)}if(role&&!fromNet)dualSend({t:'endpt',pt:ptId,k:'fault'})}
+function callLet(fromNet){if(role&&state==='over')return;msg='Let';state='over';next=0;timer=1.1;if(role&&!fromNet)dualSend({t:'endpt',pt:ptId,k:'let'})}
 function judge(){const h=ball.hitter,near=ball.y>0?0:1,wide=Math.abs(ball.x)>HW+R;land=null;
+if(role){const mine=(ball.bounces&&h===1)||(!ball.bounces&&near===0);if(!mine){ball.bounces=1;return}}
 if(ball.bounces)return point(h,h?'CPU wins the point':'Winner!');
-if(ball.serve){if(near===h||wide||ball.x*ball.box<-R||Math.abs(ball.y)>6.4+R)return fault();if(ball.net){msg='Let';state='over';next=0;timer=1.1;return}}
+if(ball.serve){if(near===h||wide||ball.x*ball.box<-R||Math.abs(ball.y)>6.4+R)return fault();if(ball.net)return callLet()}
 else if(near===h)return point(1-h,'Into the net');
 else if(wide||Math.abs(ball.y)>BL+R)return point(1-h,wide&&Math.abs(ball.side)>.004?'Too much spin, out':'Out');
 ball.bounces=1}
-function end(){state='menu';$('h').textContent=score[0]>score[1]?'You win the tiebreak':(role?'Friend':'CPU')+' wins the tiebreak';$('t').textContent='Final score '+score[0]+' to '+score[1]+'.';$('go').textContent='Play again';$('o').hidden=false}
+function end(fromNet){state='menu';$('h').textContent=score[0]>score[1]?'You win the tiebreak':(role?'Friend':'CPU')+' wins the tiebreak';$('t').textContent='Final score '+score[0]+' to '+score[1]+'.';$('go').textContent='Play again';$('o').hidden=false;if(role===1&&!fromNet)sendRel({t:'end',pt:ptId,sc:[score[1],score[0]]})}
 
 // input
 const aim=h=>({tx:h.ax*3.6,ty:h.type==='drop'?2.4-h.ay*.9:8.6-h.ay*2.6});
 function toss(){state='toss';tossT=0;ball.z=1.6;ball.vz=5.6;msg='Release at the peak'}
-function press(type,id,x,y){held={type,id,ox:x,oy:y,ax:0,ay:0,t:0};if(role===2)sendRel({d:type});else if(state==='serve'&&server===0)toss()}
+function press(type,id,x,y){held={type,id,ox:x,oy:y,ax:0,ay:0,t:0};if(state==='serve'&&server===0){toss();if(role)dualSend({t:'toss',pt:ptId,x:R3(pl[0].x)})}}
 function act(w,h){if(state==='toss'&&server===w){if(ball.z>2.2)serveHit(w,w?{...h,ax:-h.ax}:h);else{state='serve';msg='Hold longer, release at the peak'}}
 else if(state==='rally'){const a=aim(h);pl[w].swing={t:0,type:h.type,spin:h.spin,tx:w?-a.tx:a.tx,ty:a.ty,power:clamp(h.t/.7,0,1)}}}
-function release(){const h=held;held=null;if(!h)return;h.spin=spin;role===2?sendRel({u:[h.ax,h.ay,spin,tossT]}):act(0,h)}
+function release(){const h=held;held=null;if(!h)return;h.spin=spin;act(0,h)}
 document.querySelectorAll('#pad button').forEach(b=>{const t=b.dataset.s,mine=e=>held&&held.id===e.pointerId;b.style.setProperty('--c',SHOT[t].c);
 b.onpointerdown=e=>{e.preventDefault();audio();if(held||state==='menu')return;press(t,e.pointerId,e.clientX,e.clientY);b.setPointerCapture(e.pointerId)};
 b.onpointermove=e=>{if(mine(e)){held.ax=clamp((e.clientX-held.ox)/45,-1.1,1.1);held.ay=clamp((e.clientY-held.oy)/45,-1,1)}};
@@ -192,82 +197,59 @@ SB.onpointerdown=SB.onpointermove=e=>{if(e.type==='pointerdown')SB.setPointerCap
 onkeydown=e=>{const k=e.key.toLowerCase();if(k.startsWith('arrow'))e.preventDefault();keys[k]=true;const d=k==='q'?-1:k==='e'?1:0;if(d)setSpin(spin+d*.2);if(KEY[k]&&!e.repeat&&!held&&state!=='menu'){audio();press(KEY[k],'key',0,0)}};
 onkeyup=e=>{const k=e.key.toLowerCase();keys[k]=false;if(held&&held.id==='key'&&held.type===KEY[k])release()};
 onblur=()=>{keys={};joy=held=null};
-// friend mode: host runs physics; fast unordered channel carries 30Hz snapshots/steering, reliable conn carries shots/events
-const R2=v=>Math.round(v*100)/100,R3=v=>Math.round(v*1000)/1000;
+// friend mode (Hit-Authoritative): both phones simulate locally at 0ms; own hits/tosses/calls emit instantly via dualSend (UDP+reliable)
+const R2=v=>Math.round(v*100)/100,R3=v=>Math.round(v*1000)/1000,say=t=>$('st').textContent=t;
+const FLIP={'Winner!':'CPU wins the point','CPU wins the point':'Winner!'};
+const packBall=()=>({x:R3(ball.x),y:R3(ball.y),z:R3(ball.z),vx:R2(ball.vx),vy:R2(ball.vy),vz:R2(ball.vz),k:Math.round(ball.k),side:Math.round(ball.side*1e5)/1e5,type:ball.type,hitter:ball.hitter,bounces:ball.bounces,serve:ball.serve?1:0,net:ball.net?1:0,box:ball.box||0});
+const unpackBall=b=>({x:-b.x,y:-b.y,z:b.z,vx:-b.vx,vy:-b.vy,vz:b.vz,k:b.k,side:b.side,type:b.type,hitter:1-b.hitter,bounces:b.bounces,serve:!!b.serve,net:!!b.net,box:b.box?-b.box:0});
 const sendRel=m=>{if(conn&&conn.open)conn.send(m)};
 const sendFast=m=>{if(fast&&fastOpen){if(fast.bufferedAmount>8192)return;try{fast.send(JSON.stringify(m));return}catch(e){}}if(conn&&conn.open&&(!conn.dataChannel||conn.dataChannel.bufferedAmount<16384))conn.send(m)};
-const say=t=>$('st').textContent=t;
+const dualSend=m=>{if(fast&&fastOpen&&fast.bufferedAmount<=8192)try{fast.send(JSON.stringify(m))}catch(e){}sendRel(m)};
 function closeFast(){const f=fast;fast=null;fastOpen=false;if(f)try{f.close()}catch(e){}}
 function setupFast(c){closeFast();try{const pc=c.peerConnection;if(!pc||typeof pc.createDataChannel!=='function')return;
 const dc=pc.createDataChannel('fast',{ordered:false,maxRetransmits:0,negotiated:true,id:7});fast=dc;
 dc.onopen=()=>{if(fast===dc)fastOpen=true};
 dc.onclose=()=>{if(fast===dc)fastOpen=false};
 dc.onerror=()=>{if(fast===dc)fastOpen=false};
-dc.onmessage=e=>{if(conn!==c||fast!==dc)return;let d;try{d=JSON.parse(e.data)}catch(er){return}role===1?onInput(d):onSnap(d)}}catch(e){}}
-for(const n of['hitSound','bounceSound','netSound','tone']){const f=window[n];window[n]=(...a)=>{if(role===1)ev.push([n,a]);f(...a)}}
-const packFx=f=>f&&{t:R2(f.t),type:f.type,hit:f.hit.map(R2)};
-const packBall=()=>({x:R3(ball.x),y:R3(ball.y),z:R3(ball.z),vx:R2(ball.vx),vy:R2(ball.vy),vz:R2(ball.vz),k:Math.round(ball.k),side:Math.round(ball.side*1e5)/1e5,type:ball.type,hitter:ball.hitter,bounces:ball.bounces,serve:ball.serve?1:0,net:ball.net?1:0});
-function snapshot(){const e=echo,h=e?Math.round(performance.now()-echoAt):0;echo=0;
-return{q:++snapSeq,b:packBall(),p:pl.map(({x,y,vx,vy,sta,side,sd,fx,swing})=>({x:R2(x),y:R2(y),vx:R2(vx),vy:R2(vy),sta:R2(sta),side,sd,fx:packFx(fx),swing:swing&&{t:R2(swing.t),type:swing.type}})),s:[score,server,state,R3(tossT),msg,sub,R2(subT),land&&{x:R2(land.x),y:R2(land.y),t:R2(land.t),T:R2(land.T),kx:R2(land.kx),ky:R2(land.ky)},marks.slice(-4).map(k=>({x:R2(k.x),y:R2(k.y),t:R2(k.t)})),hit&&{x:R2(hit.x),z:R2(hit.z),a:R2(hit.a),d:hit.d,t:R2(hit.t)},R2(squash)],e,h}}
-function playEv(list){for(const[n,a0]of list){let a=a0;if(n==='tone'&&a[0]!==200)a=a[0]===260?[520,.3,.2,880]:[260,.3,.2,150];if(n==='hitSound'&&a[1]>29)shake=5;({hitSound,bounceSound,netSound,tone,buzz})[n]?.(...a)}}
-function onInput(d){if(d.again)return newMatch();
-if(d.j){if(!d.seq||d.seq>lastGiSeq){if(d.seq)lastGiSeq=d.seq;gi=d.j.map(v=>clamp(+v||0,-1,1));if(d.c){echo=d.c;echoAt=performance.now()}}}
-else if(d.c){echo=d.c;echoAt=performance.now()}
-if(Object.hasOwn(SHOT,d.d)&&state!=='menu'){gheld={type:d.d,t:0};if(state==='serve'&&server===1)toss()}
-if(d.u&&gheld){const h=gheld,[ax,ay,sn,tt]=d.u.map(v=>+v||0);gheld=null;Object.assign(h,{ax:clamp(ax,-1.1,1.1),ay:clamp(ay,-1,1),spin:clamp(sn,-1,1)});
-if(state==='toss'&&server===1){tossT=clamp(tt,0,1);ball.z=1.6+5.6*tossT-G/2*tossT**2}act(1,h)}}
-const FLIP={'Winner!':'CPU wins the point','CPU wins the point':'Winner!','Your serve':'CPU serve','CPU serve':'Your serve','Your second serve':'CPU second serve','CPU second serve':'Your second serve'};
-function onSnap(d){if(d.q&&d.q<=lastSnapSeq)return;if(d.q)lastSnapSeq=d.q;
-const now=performance.now(),[sc,sv,st,tt,m,sb,sbt,ld,mk,ht,sq]=d.s,prevState=state;
-if(d.e>0){const sample=clamp(now-d.e-(d.h||0),0,600);rtt=rttInit?rtt*.8+sample*.2:sample;rttInit=true}
-const ow=Math.min(.12,rtt/2000);snap=d;at=now;
-score=[sc[1],sc[0]];server=1-sv;msg=FLIP[m]||m;sub=sb;subT=sbt;squash=Math.max(squash,sq);
-land=ld&&{...ld,x:-ld.x,y:-ld.y,kx:-ld.kx,ky:-ld.ky};marks=(mk||[]).map(k=>({...k,x:-k.x,y:-k.y}));hit=ht&&{...ht,x:-ht.x,d:-ht.d};
-// opponent target for smooth extrapolation
-const q0=d.p[0];oppT={x:-q0.x,y:-q0.y,vx:-q0.vx,vy:-q0.vy,t:now};
-Object.assign(pl[1],{sta:q0.sta,side:-q0.side,sd:q0.sd,fx:q0.fx,swing:q0.swing});
-if(prevState==='menu'||st!==prevState||Math.hypot(pl[1].x-oppT.x,pl[1].y-oppT.y)>2.5){pl[1].x=oppT.x;pl[1].y=oppT.y;pl[1].vx=oppT.vx;pl[1].vy=oppT.vy}
-// soft reconcile for local predicted guest player
-const q1=d.p[1],ax=-q1.x,ay=-q1.y;
-Object.assign(pl[0],{sta:q1.sta,side:-q1.side,sd:q1.sd,fx:q1.fx,swing:q1.swing});
-if(prevState==='menu'||st!==prevState||Math.hypot(ax-pl[0].x,ay-pl[0].y)>2.2){pl[0].x=ax;pl[0].y=ay;pl[0].vx=-q1.vx;pl[0].vy=-q1.vy}
-else{pl[0].x+=(ax-pl[0].x)*.18;pl[0].y+=(ay-pl[0].y)*.18}
-if(st!==prevState){if(st==='serve'||st==='over'){held=null;gAcc=0}if(st==='serve')trail=[];if(st==='menu')end();else{state=st;$('o').hidden=true}}
-// advance mirrored snapshot ball by one-way latency once per packet (not every frame)
-const b=d.b,mb={...b,x:-b.x,y:-b.y,vx:-b.vx,vy:-b.vy,hitter:1-b.hitter,serve:!!b.serve,net:!!b.net};
-if(st==='toss'){const vz=mb.vz-G*ow;mb.z=mb.z+mb.vz*ow-.5*G*ow*ow;mb.vz=vz;tossT=tt+ow;
-if(prevState!=='toss'||!hasBall||Math.abs(mb.z-ball.z)>.6)Object.assign(ball,mb);else{ball.x=mb.x;ball.y=mb.y;ball.z+=(mb.z-ball.z)*.5;ball.vz=mb.vz}hasBall=true}
-else if(st==='serve'||st==='menu'){Object.assign(ball,mb);hasBall=true;trail=[];gAcc=0}
-else{const changed=!hasBall||prevState!==st||mb.hitter!==ball.hitter||mb.bounces!==ball.bounces;
-if(mb.hitter!==ball.hitter)trail=[];
-for(let t=ow;t>0;t-=DT){const y=mb.y;air(mb,DT);netHit(mb,y);if(mb.z<=R&&mb.vz<0)bounce(mb)}
-const dist=Math.hypot(mb.x-ball.x,mb.y-ball.y,mb.z-ball.z);
-if(changed||dist>1.8)Object.assign(ball,mb);
-else Object.assign(ball,mb,{x:ball.x+(mb.x-ball.x)*.4,y:ball.y+(mb.y-ball.y)*.4,z:ball.z+(mb.z-ball.z)*.4});
-hasBall=true;gAcc=0}
-if(d.ev)playEv(d.ev)}
-function guest(dt){if(!snap||state==='menu')return;const now=performance.now(),me=pl[0],serving=(state==='serve'||state==='toss')&&server===0;
-const[ix,iy]=steer();
-if(!(serving&&state==='toss'))move(me,ix,iy,held?5.2:6.2,dt);
-me.x=clamp(me.x,-5.3,5.3);me.y=clamp(me.y,.6,15.4);
-if(serving){me.y=12.4;me.vy=0;me.x=me.side*clamp(me.x*me.side,.2,4)}
-if(oppT){const ex=Math.min(.12,(now-oppT.t)/1000),tx=oppT.x+oppT.vx*ex,ty=oppT.y+oppT.vy*ex,k=1-Math.exp(-18*dt);pl[1].x+=(tx-pl[1].x)*k;pl[1].y+=(ty-pl[1].y)*k}
-if(state==='toss'){tossT+=dt;ball.vz-=G*dt;ball.z+=ball.vz*dt}
-else if(state==='rally'||state==='over'){gAcc+=dt;while(gAcc>=DT){const y=ball.y;air(ball,DT);netHit(ball,y);if(ball.z<=R&&ball.vz<0){bounce(ball);squash=Math.min(1,-ball.vz/7)}gAcc-=DT}
-roll(dt);trail.push({x:ball.x,y:ball.y,z:ball.z});if(trail.length>24)trail.shift()}
-pl.forEach(p=>{if(p.fx&&(p.fx.t+=dt)>.75)p.fx=null;if(p.swing)p.swing.t+=dt});
-subT-=dt;squash=Math.max(0,squash-dt*12);if(hit&&(hit.t+=dt)>.9)hit=null;if(land)land.t-=dt;marks.forEach(k=>k.t-=dt);marks=marks.filter(k=>k.t>0);
-if(held){held.t+=dt;keyAim();if(!held.full&&held.t>=.7&&!(server===0&&(state==='serve'||state==='toss'))){held.full=1;buzz(10)}}
-netAcc+=dt;const moved=Math.hypot(ix-lastJoy[0],iy-lastJoy[1])>.08;
-if(netAcc>=1/30||(moved&&netAcc>=1/60)){netAcc=0;lastJoy=[ix,iy];sendFast({c:now,j:[R2(ix),R2(iy)],seq:++gSeq})}}
+dc.onmessage=e=>{if(conn!==c||fast!==dc)return;let d;try{d=JSON.parse(e.data)}catch(er){return}onPeer(d)}}catch(e){}}
+function pollStats(){const pc=conn&&conn.peerConnection;if(!pc||typeof pc.getStats!=='function')return;
+pc.getStats().then(st=>{let pair=null;st.forEach(r=>{if(r.type==='candidate-pair'&&(r.nominated||r.state==='succeeded')&&(!pair||r.nominated))pair=r});
+if(!pair)return;if(typeof pair.currentRoundTripTime==='number')iceRtt=Math.round(pair.currentRoundTripTime*1000);
+const lc=st.get(pair.localCandidateId),rc=st.get(pair.remoteCandidateId);
+candInfo=(lc&&lc.candidateType||'?')+'-'+(rc&&rc.candidateType||'?')}).catch(()=>{})}
+function onHit(d){if(d.pt!==ptId||d.seq<=rallySeq)return;rallySeq=d.seq;
+const mb=unpackBall(d.b),ow=Math.min(.4,(rttInit?rtt:iceRtt)/2000);
+// advance ball once by one-way latency (capped at 400ms) using deterministic air + bounce
+let bouncedInOw=false;for(let t=ow;t>0;t-=DT){air(mb,DT);if(mb.z<=R&&mb.vz<0){bounce(mb);if(!mb.bounces){bouncedInOw=true;if(mb.y>0)break}}}
+Object.assign(ball,mb);state='rally';msg='';trail=[];squash=1;
+const r=sim(ball),n=Math.hypot(r.kx,r.ky)||1;land=r.netZ===null||r.netZ>0?{x:r.x,y:r.y,t:r.t,T:r.t,kx:r.kx/n,ky:r.ky/n}:null;
+swingFx(1,ball.type);const sp=Math.hypot(ball.vx,ball.vy,ball.vz);hitSound(ball.type,sp,d.q??1,ball.serve);if(sp>29)shake=5;
+sub=(d.label?d.label+', ':'Friend '+ball.type+', ')+Math.round(sp*3.6)+' km/h';subT=1.2;
+if(bouncedInOw){marks.push({x:ball.x,y:ball.y,t:1.5});judge()}}
+function onPeer(d){if(!d||!d.t)return;const now=performance.now();
+if(d.t==='p'){if(d.q&&d.q<=lastPosSeq)return;if(d.q)lastPosSeq=d.q;
+if(d.e>0){const s=Math.max(0,now-d.e-(d.h||0));rtt=rttInit?rtt*.75+s*.25:s;rttInit=true}
+if(d.c){echo=d.c;echoAt=now}
+oppT={x:-d.x,y:-d.y,vx:-d.vx,vy:-d.vy,t:now};if(d.sd)pl[1].sd=d.sd;return}
+if(d.t==='hit')return onHit(d);
+if(d.t==='net'){if(d.pt!==ptId||d.seq!==rallySeq||ball.hitter!==1)return;
+const hadNet=ball.net,mb=unpackBall(d.b);Object.assign(ball,mb);land=null;hit={x:ball.x,z:d.n>1?netH(ball.x):Math.min(ball.z,.9),a:d.n>1?.7:1,d:-d.d,t:0};if(!hadNet)netSound(d.n===2,Math.hypot(ball.vx,ball.vy,ball.vz));return}
+if(d.t==='toss'){if(d.pt!==ptId||state!=='serve'||server!==1)return;pl[1].x=-d.x;toss();return}
+if(d.t==='untoss'){if(d.pt!==ptId||state!=='toss'||server!==1)return;state='serve';msg='CPU serve';return}
+if(d.t==='endpt'){if(d.pt!==ptId||state==='over'||state==='menu')return;
+if(d.k==='point')point(1-d.w,FLIP[d.tx]||d.tx,true);else if(d.k==='fault')fault(true);else if(d.k==='let')callLet(true);return}
+if(d.t==='new'){if(d.pt<=ptId&&state!=='menu')return;ptId=d.pt;newMatch(true);return}
+if(d.t==='setup'){if(d.pt<=ptId)return;ptId=d.pt;score=d.sc;faults=d.faults;setup(!!d.fresh,true);return}
+if(d.t==='end'){if(d.pt<ptId)return;score=d.sc;end(true);return}
+if(d.t==='again'&&role===1){newMatch();return}}
 const diagEnv=()=>' [onLine:'+navigator.onLine+', secure:'+window.isSecureContext+', rtc:'+!!window.RTCPeerConnection+']';
 function link(c,r){const tag=r===1?'host':'guest';let opened=false;conn=c;
-c.on('open',()=>{if(conn!==c)return;opened=true;role=r;snap=null;hasBall=false;oppT=null;gi=[0,0];lastJoy=[0,0];snapSeq=lastSnapSeq=gSeq=lastGiSeq=0;echo=0;rtt=60;rttInit=false;netAcc=gAcc=0;pl[1].plan=null;setupFast(c);$('mp').hidden=true;say('');r===1?newMatch():say('Connected')});
-c.on('data',d=>{if(conn!==c)return;if(role===1)onInput(d);else{if(d.ev)playEv(d.ev);if(d.b)onSnap(d)}});
+c.on('open',()=>{if(conn!==c)return;opened=true;role=r;ptId=0;rallySeq=0;oppT=null;posSeq=lastPosSeq=0;echo=0;rtt=0;rttInit=false;iceRtt=0;candInfo='';netAcc=statsT=0;pl[1].plan=null;setupFast(c);$('mp').hidden=true;say('');r===1?newMatch():say('Connected, waiting for match…');pollStats()});
+c.on('data',d=>{if(conn===c)onPeer(d)});
 c.on('error',e=>{if(conn===c)say(tag+' conn.error ['+(e&&e.type||'err')+'] '+(e&&e.message||e)+diagEnv())});
 c.on('iceStateChanged',st=>{if(conn===c&&!opened)say(tag+' ICE: '+st+' (waiting for P2P…)')});
 c.on('close',()=>{if(conn!==c)return;closeFast();if(!opened){conn=null;say(tag+' conn closed before open'+diagEnv())}else left()})}
-function left(){closeFast();conn=snap=held=gheld=oppT=null;hasBall=false;role=0;state='menu';say('');$('h').textContent='Your friend left';$('go').textContent='Play the computer';$('mp').hidden=false;$('o').hidden=false}
+function left(){closeFast();conn=held=gheld=oppT=null;role=0;candInfo='';state='menu';say('');$('h').textContent='Your friend left';$('go').textContent='Play the computer';$('mp').hidden=false;$('o').hidden=false}
 function online(join){if(!window.Peer)return say('Needs an internet connection (PeerJS script failed to load)');audio();
 const tag=join?'guest':'host',t0=performance.now(),ms=()=>Math.round(performance.now()-t0)+'ms';
 const code=join?$('code').value.trim().toUpperCase():Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[rnd()*23|0]).join(''),id='tiebreak-tennis-'+code;
@@ -285,7 +267,7 @@ const prefix=t==='peer-unavailable'?'No game with that code. ':tag+' peer.error 
 const base=prefix+'['+t+']'+(m?' '+m:'')+' ('+ms()+')'+diagEnv();say(base);
 if(['network','server-error','socket-error','socket-closed'].includes(t)){fetch('https://0.peerjs.com/peerjs/id',{cache:'no-store'}).then(r=>r.text().then(x=>{if(p===peer)say(base+' | /id HTTP '+r.status+' len='+x.length)})).catch(fe=>{if(p===peer)say(base+' | /id FAIL: '+(fe&&fe.message||fe))})}})}
 $('host').onclick=()=>online(false);$('join').onclick=()=>online(true);
-$('go').onclick=$('r').onclick=()=>{audio();role===2?sendRel({again:1}):newMatch()};
+$('go').onclick=$('r').onclick=()=>{audio();role===2?sendRel({t:'again'}):newMatch()};
 
 function steer(){const x=(joy?joy.dx:0)+(keys.d?1:0)-(keys.a?1:0),y=(joy?joy.dy:0)+(keys.s?1:0)-(keys.w?1:0),m=Math.max(1,Math.hypot(x,y));return[x/m,y/m]}
 function keyAim(){if(held.id==='key'){held.ax=(keys.arrowright?1:0)-(keys.arrowleft?1:0);held.ay=(keys.arrowdown?1:0)-(keys.arrowup?1:0)}}
@@ -299,15 +281,14 @@ if(state==='serve'){const p=pl[server];Object.assign(ball,{x:p.x+.3,y:server?-BL
 if(!role&&server&&(timer-=dt)<=0){state='toss';tossT=0;ball.z=1.6;ball.vz=5.6;aiToss=.5+rnd()*.14}}
 else if(state==='toss'){tossT+=dt;ball.vz-=G*dt;ball.z+=ball.vz*dt;
 if(!role&&server&&tossT>=aiToss)serveHit(1,{type:faults?'top':['flat','slice','top'][rnd()*3|0],ax:clamp(gauss()*.5,-1,1),ay:-rnd()*.5,spin:rnd()<.35?(rnd()<.5?-1:1)*(.2+rnd()*.2):0});
-else if(ball.vz<0&&ball.z<1.6){state='serve';held=gheld=null;msg='Release at the peak'}}
+else if(ball.vz<0&&ball.z<1.6){if(role&&server===1){ball.z=1.6;ball.vz=0}else{state='serve';held=gheld=null;msg='Release at the peak';if(role&&server===0)dualSend({t:'untoss',pt:ptId})}}}
 else{const py=ball.y;air(ball,dt);roll(dt);const v=Math.hypot(ball.vx,ball.vy,ball.vz),n=netHit(ball,py);
-if(n){ball.net=true;land=null;netSound(n===2,v);if(state==='rally'){const z=n===2?12:[26,18,10];ball.hitter?role===1&&ev.push(['buzz',[z]]):buzz(z)}hit={x:ball.x,z:n>1?netH(ball.x):Math.min(ball.z,.9),a:n>1?.7:1,d:py>0?-1:1,t:0};if(n===2&&ball.hitter===0&&state==='rally')planAI()}
+if(n){ball.net=true;land=null;netSound(n===2,v);if(state==='rally'&&!ball.hitter)buzz(n===2?12:[26,18,10]);hit={x:ball.x,z:n>1?netH(ball.x):Math.min(ball.z,.9),a:n>1?.7:1,d:py>0?-1:1,t:0};if(n===2&&ball.hitter===0&&state==='rally')planAI();if(role&&ball.hitter===0&&state==='rally')dualSend({t:'net',pt:ptId,seq:rallySeq,b:packBall(),n,d:py>0?-1:1})}
 if(ball.z<=R&&ball.vz<0){const sp=-ball.vz,k=ball.k;bounce(ball);squash=Math.min(1,sp/7);if(sp<.6)ball.vz=0;else if(sp>1){bounceSound(sp,k);marks.push({x:ball.x,y:ball.y,t:1.5})}if(state==='rally')judge()}
-if(state==='over'&&(timer-=dt)<=0){if(next&&Math.max(...score)>=7&&Math.abs(score[0]-score[1])>1)end();else setup(!!next)}}
-if(role){const o=pl[1],sv=server===1&&(state==='serve'||state==='toss');if(!(sv&&state==='toss'))move(o,-gi[0],-gi[1],gheld?5.2:6.2,dt);
-o.x=clamp(o.x,-5.3,5.3);o.y=clamp(o.y,-15.4,-.6);if(sv){o.y=-12.4;o.vy=0;o.x=o.side*clamp(o.x*o.side,.2,4)}if(gheld)gheld.t+=dt}
+if(state==='over'&&(timer-=dt)<=0){if(role!==2){if(next&&Math.max(...score)>=7&&Math.abs(score[0]-score[1])>1)end();else{const fr=!!next;setup(fr);if(role===1)sendRel({t:'setup',pt:ptId,sc:[score[1],score[0]],faults,fresh:fr})}}}}
+if(role){if(oppT){const ex=Math.min(.15,(performance.now()-oppT.t)/1000),tx=clamp(oppT.x+oppT.vx*ex,-5.3,5.3),ty=clamp(oppT.y+oppT.vy*ex,-15.4,-.6),k=1-Math.exp(-16*dt);pl[1].x+=(tx-pl[1].x)*k;pl[1].y+=(ty-pl[1].y)*k;pl[1].vx=oppT.vx;pl[1].vy=oppT.vy}}
 else if(state!=='serve'&&state!=='toss')aiUpdate(dt);
-pl.forEach((p,w)=>{const s=p.swing,dir=w?-1:1;if(!s||w&&!role)return;s.t+=dt;
+pl.forEach((p,w)=>{const s=p.swing,dir=w?-1:1;if(!s||w)return;s.t+=dt;
 if(state==='rally'&&ball.hitter===1-w&&s.t>=.1&&inReach(p)&&(ball.y-p.y)*dir>-1.3&&!(ball.serve&&!ball.bounces)){const c=quality(w),vin=Math.hypot(ball.vx,ball.vy,ball.vz);p.swing=null;strike(w,s.type,s.tx,s.ty,s.power,c.q,undefined,s.spin);struck(w,c.l+', '+((ball.x-p.x)*dir<-.1?'backhand ':'forehand ')+s.type+(s.spin?s.spin<0?', curve left':', curve right':''),c.q,vin)}
 else if(s.t>.32){p.swing=null;swingFx(w,s.type);if(state==='rally'&&ball.hitter===1-w){sub='Swing missed';subT=.9}}});
 pl.forEach(p=>{if(p.fx&&(p.fx.t+=dt)>.75)p.fx=null});subT-=dt;squash=Math.max(0,squash-dt*12);if(hit&&(hit.t+=dt)>.9)hit=null;if(land)land.t-=dt;marks.forEach(k=>k.t-=dt);marks=marks.filter(k=>k.t>0)}
@@ -398,14 +379,15 @@ const g=P(ball.x,ball.y),sr=(3+.11*g[2])*(1+.16*ball.z);oval(g[0],g[1],sr,sr*.5,
 X.restore();
 X.fillStyle='#061228e8';X.fillRect(8,8,128,54);X.fillStyle='#2aa6ff';X.fillRect(8,8,4,54);['YOU',role?'FRIEND':'CPU'].forEach((n,i)=>{const y=29+i*24;text(n,20,y,15,'left');text(score[i],124,y,18,'right');if(server===i)oval(91,y-5,4,4,'#e8ff3a')});
 text(role?msg.replace('CPU','Friend'):msg,W/2,86,22);if(subT>0)text(sub,W/2,112,15);
-if(role){text((role===2?'RTT '+Math.round(rtt)+'ms · ':'')+fps+'fps · '+(fastOpen?'UDP':'TCP'),W-8,54,11,'right')}
+if(role){const rt=rttInit?Math.round(rtt)+'ms':'…';text('RTT '+rt+(iceRtt?' (ICE '+iceRtt+'ms)':'')+' · '+fps+'fps · '+(fastOpen?'UDP':'TCP')+(candInfo?' '+candInfo:''),W-8,54,11,'right')}
 if(joy){oval(joy.ox,joy.oy,45,45,'#fff8',2);oval(joy.ox+joy.dx*45,joy.oy+joy.dy*45,20,20,'#fff9')}else{oval(62,H-66,45,45,'#fff4',2);text('Move',62,H-61,13)}}
 let last=0,acc=0;
 function loop(t){const d=Math.min(.05,(t-last)/1000||0);last=t;
 fpsN++;if(t-fpsT>=500){fps=Math.round(fpsN*1000/Math.max(1,t-fpsT));fpsN=0;fpsT=t}
-if(role===2)guest(d);else if(freeze>0)freeze-=d;else{acc+=d;while(acc>=DT){step(DT);acc-=DT}
+if(freeze>0)freeze-=d;else{acc+=d;while(acc>=DT){step(DT);acc-=DT}
 if(state==='rally'||state==='over'){trail.push({x:ball.x,y:ball.y,z:ball.z});if(trail.length>24)trail.shift()}}
-if(role===1){if(ev.length){sendRel({ev});ev=[]}netAcc+=d;if(netAcc>=1/30){netAcc=0;sendFast(snapshot())}}
+if(role){netAcc+=d;if(netAcc>=.05){netAcc=0;const now=performance.now(),e=echo,h=e?Math.round(now-echoAt):0;echo=0;sendFast({t:'p',q:++posSeq,x:R2(pl[0].x),y:R2(pl[0].y),vx:R2(pl[0].vx),vy:R2(pl[0].vy),sd:pl[0].sd||1,c:now,e,h})}
+statsT+=d;if(statsT>=1.5){statsT=0;pollStats()}}
 draw();requestAnimationFrame(loop)}
 onresize=resize;resize();newMatch();state='menu';$('o').hidden=false;Object.assign(ball,{x:1.8,y:BL,z:1.2});requestAnimationFrame(loop);
 </script>
